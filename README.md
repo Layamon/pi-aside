@@ -28,10 +28,17 @@ and Enter: it goes to the agent as you wrote it.
 ## Install
 
 ```sh
-pi install npm:pi-aside
+pi remove npm:pi-aside
+pi install git:github.com/Layamon/pi-aside@local-tmux-pane
 ```
 
 or from a checkout: `pi install /path/to/pi-aside`.
+
+This fork is based on the published npm `pi-aside@0.8.3` tarball. For a reproducible install, replace `local-tmux-pane` with the full Git commit SHA. Reload or restart Pi after switching packages.
+
+The right-hand pane runs a separate Pi session in the **same workspace**, not a sandbox. It inherits the current conversation as context, but its prompts and answers do not enter the parent conversation. In the pane, explicitly ask “Tell the parent agent …” to relay a result; the `tell_agent` tool uses the existing parent inbox. The plain `?` shortcut and `/aside-window` retain their original behavior.
+
+Run the offline pane regression test with `node --test test/local-tmux-pane.test.mjs` (requires Pi 1.7 and tmux on PATH).
 
 ## Use
 
@@ -47,7 +54,7 @@ or from a checkout: `pi install /path/to/pi-aside`.
 | Enter on an empty editor | Keeps Pi's behavior; the panel stays open. |
 | ctrl+o where a long answer shows `↓ 12 more lines · ctrl+o` | Opens the whole conversation in a reader. Everywhere else ctrl+o keeps Pi's meaning (tool output). |
 | Typing in the reader | Closes it and goes on in the editor; the panel opens again, so a `?` follows up. |
-| `/aside <question>` | Asks on the side, busy or not. |
+| `/aside <question>` | In interactive Pi inside tmux, opens a new pane to the right of the current Pi pane and submits the question there once. Focus stays where it was. Switch to the new pane and follow up with ordinary prompts. Outside tmux (or in RPC), asks inline as before. |
 | `/aside` | Opens the latest side conversation in the reader, at the latest question. Esc closes it. |
 | Tab on an empty editor with a gray `/aside …` suggestion | Fills the suggestion; Enter sends it to the aside. Typing clears it. |
 | “Tell the agent …” in the aside | Sends a self-contained relay marked `aside ›`; the panel shows what was sent and whether the agent has read it. |

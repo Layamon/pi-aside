@@ -30,8 +30,8 @@ import { installToolExecutor, projectAsideTools } from "./tools.ts";
 import { installFinalPayloadTap } from "./tap.ts";
 import { currentSettings } from "./transport.ts";
 import { UsageQueue } from "./usage.ts";
-import { existsSync } from "node:fs";
-import { activeBranchForPromotion, backlogNote, collectBacklog, Inbox, type InboxDelivery, inboxOnline, inboxPath, inboxSession, legacyInboxPaths, postInbox, promotionOptions, sentTime, shellQuote, tmuxCommand, uniqueName, writePromotedSession } from "./promotion.ts";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { activeBranchForPromotion, backlogNote, collectBacklog, Inbox, type InboxDelivery, inboxOnline, inboxPath, inboxSession, legacyInboxPaths, panePromptPath, postInbox, promotionOptions, sentTime, shellQuote, takePanePrompt, tmuxCommand, tmuxPaneCommand, uniqueName, writePromotedSession } from "./promotion.ts";
 
 // biome-ignore lint: Pi's event and UI types are used structurally where they are not exported.
 type Any = any;
@@ -508,6 +508,31 @@ export default function piAside(pi: ExtensionAPI): void {
 		return undefined;
 	}
 
+	async function openPane(ctx: ExtensionContext, pane: string, question: string): Promise<string> {
+		const options = promotionOptions({}, ++promoted);
+		const inbox = ensureInbox();
+		const file = writePromotedSession({
+			cwd: ctx.cwd,
+			branch: ctx.sessionManager.getBranch(),
+			history: [],
+			sessionDir: ctx.sessionManager.getSessionDir(),
+			parentFile: ctx.sessionManager.getSessionFile(),
+			name: options.name,
+			relay: true,
+			pane: true,
+		});
+		const promptFile = panePromptPath(file);
+		writeFileSync(promptFile, question, { flag: "wx", mode: 0o600 });
+		try {
+			const result = await pi.exec("tmux", tmuxPaneCommand({ pane, cwd: ctx.cwd, file, ...options, inbox }));
+			if (result.code !== 0) throw new Error(result.stderr.trim() || "Could not split the Pi pane");
+			return result.stdout.trim();
+		} catch (error) {
+			rmSync(promptFile, { force: true });
+			throw error;
+		}
+	}
+
 	function clearMovedThread(): void {
 		askSeq++;
 		suggestion = undefined;
@@ -674,7 +699,7 @@ export default function piAside(pi: ExtensionAPI): void {
 
 	// Pi preserves registration order when command completion scores tie; keep /aside first.
 	pi.registerCommand("aside", {
-		description: "Ask or do an independent task on the side; with no text, reread the latest aside",
+		description: "Ask in a right-hand tmux pane (inline outside tmux); with no text, reread the latest inline aside",
 		handler: async (args, ctx) => {
 			ctxRef = ctx;
 			if (ctx.mode !== "tui" && ctx.mode !== "rpc") {
@@ -683,7 +708,29 @@ export default function piAside(pi: ExtensionAPI): void {
 			}
 			const question = (args ?? "").trim();
 			if (question) {
-				void startAside(question, { routeCheck: false });
+				const pane = ctx.mode === "tui" && process.env.TMUX ? process.env.TMUX_PANE : undefined;
+				if (!pane) {
+					void startAside(question, { routeCheck: false });
+					return;
+				}
+				try {
+					const target = await openPane(ctx, pane, question);
+					ctx.ui.notify(`Aside opened on the right (${target}). Switch to that pane to follow up.`, "info");
+				} catch (error) {
+					ctx.ui.notify(`aside: ${String(error)}`, "error");
+				}
+				return;
+			}
+			// The child starts with a bare /aside after Pi has loaded its tools and resources.
+			const sessionFile = ctx.sessionManager.getSessionFile();
+			if (ctx.mode === "tui" && sessionFile && process.env.PI_ASIDE_KICKOFF === panePromptPath(sessionFile)) {
+				delete process.env.PI_ASIDE_KICKOFF;
+				try {
+					// Consume before sending so a reload cannot submit the question again.
+					pi.sendUserMessage(takePanePrompt(sessionFile), { deliverAs: "followUp" });
+				} catch (error) {
+					ctx.ui.notify(`aside: could not submit the first question: ${String(error)}`, "error");
+				}
 				return;
 			}
 			if (!thread || thread.turns.length === 0) {

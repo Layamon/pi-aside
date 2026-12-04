@@ -29,6 +29,22 @@ export function tmuxCommand(options: { window: string; cwd: string; file: string
 	return ["new-window", "-a", "-t", options.window, "-n", `aside:${options.name}`, "-c", options.cwd, "-P", "-F", "#{window_id}\t#{window_index}", command];
 }
 
+export function panePromptPath(sessionFile: string): string { return `${sessionFile}.aside-prompt`; }
+
+export function takePanePrompt(sessionFile: string): string {
+	const file = panePromptPath(sessionFile);
+	const prompt = readFileSync(file, "utf8");
+	unlinkSync(file);
+	return prompt;
+}
+
+export function tmuxPaneCommand(options: { pane: string; cwd: string; file: string; name: string; hint: string; inbox: string }): string[] {
+	// Multiple command arguments are executed directly by tmux. Never put the question in argv or the pane's environment.
+	return ["split-window", "-h", "-d", "-t", options.pane, "-c", options.cwd, "-P", "-F", "#{pane_id}",
+		"env", `PI_CODING_AGENT_DIR=${getAgentDir()}`, `PI_ASIDE_PARENT=${options.inbox}`, `PI_ASIDE_NAME=${options.name}`,
+		`PI_ASIDE_HINT=${options.hint}`, `PI_ASIDE_KICKOFF=${panePromptPath(options.file)}`, "pi", "--session", options.file, "/aside"];
+}
+
 const WRITE_CHUNK_CHARS = 1024 * 1024;
 
 function freshId(used: Set<string>): string {
@@ -147,7 +163,7 @@ export function writeJsonlEntries(file: string, entries: readonly Any[], writer:
 }
 
 /** Preserve the active fork branch (latest compaction slice, context edits and settings), then append ordinary aside messages. */
-export function writePromotedSession(options: { cwd: string; branch: Any[]; history: Any[]; name: string; sessionDir?: string; parentFile?: string; relay?: boolean }): string {
+export function writePromotedSession(options: { cwd: string; branch: Any[]; history: Any[]; name: string; sessionDir?: string; parentFile?: string; relay?: boolean; pane?: boolean }): string {
 	const session = SessionManager.create(options.cwd, options.sessionDir, { parentSession: options.parentFile });
 	const file = session.getSessionFile()!;
 	mkdirSync(session.getSessionDir(), { recursive: true });
@@ -182,7 +198,11 @@ export function writePromotedSession(options: { cwd: string; branch: Any[]; hist
 		for (const call of calls) child.appendMessage({ role: "toolResult", toolCallId: call.id, toolName: "tell_agent", content: [{ type: "text", text: "Delivered to the parent agent." }], isError: false, timestamp: message.timestamp } as Any);
 	}
 	// Say plainly that the move happened and where the conversation is now, or the new window's model disowns it.
-	child.appendCustomMessageEntry("aside-moved", `Moved: this conversation now continues in its own Pi window, aside:${options.name}. You are in that window; the move is done.${options.relay ? " To reach the original agent, use tell_agent when the user asks." : ""}`, false);
+	if (options.pane) {
+		child.appendCustomMessageEntry("aside-moved", `This is aside:${options.name}, a separate Pi conversation in a tmux pane. Treat the copied history as context for the next question. Use tell_agent only when the user explicitly asks you to relay a message.`, false);
+	} else {
+		child.appendCustomMessageEntry("aside-moved", `Moved: this conversation now continues in its own Pi window, aside:${options.name}. You are in that window; the move is done.${options.relay ? " To reach the original agent, use tell_agent when the user asks." : ""}`, false);
+	}
 	child.appendSessionInfo(`aside:${options.name}`);
 	return file;
 }
