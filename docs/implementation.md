@@ -210,12 +210,15 @@ Response 24's tool calls each receive the specified limit result without executi
 request writes a summary. A missing/invalid `next:` becomes `continue`. A follow-up has a fresh counter. If the
 summary request itself asks for tools, none run and no further request is made.
 
-`src/promotion.ts` writes a version-3 session using a fresh `SessionManager` header, the captured main branch
-at the initial fork (including compactions, context edits and metadata), then normal user/assistant/tool-result
-entries through `SessionManager.appendMessage`. Provider metadata and tool call IDs are preserved; aside notice,
-route and next protocol are excluded. Unanswered main tool calls at that snapshot receive the same still-running
-placeholder results as the fork, keeping the exported context valid. Names use `appendSessionInfo`. SessionManager
-round-trip and list tests verify resumability and discovery in the normal cwd session directory.
+`src/promotion.ts` writes a version-3 session using a fresh `SessionManager` header, the active slice of the
+captured main branch (from the latest compaction's `firstKeptEntryId` onward, with inherited `model_change` and
+`thinking_level_change` settings re-chained ahead of it, preserving active context edits and metadata; written in
+bounded JSONL chunks so large multi-entry branches do not hit V8's string limit from joining the whole file, while
+individual entries remain bounded by `JSON.stringify`), then normal user/assistant/tool-result entries through
+`SessionManager.appendMessage`. Provider metadata and tool call IDs are preserved; aside notice, route and next
+protocol are excluded. Unanswered main tool calls at that snapshot receive the same still-running placeholder results
+as the fork, keeping the exported context valid. Names use `appendSessionInfo`. SessionManager round-trip and list
+tests verify resumability and discovery in the normal cwd session directory.
 
 An incoming follow-up waits for the current aside tool to finish, skips remaining calls and yields before another request; it never aborts that tool to move.
 A `move:` line skips the tool calls of its own response and stops further requests before exporting. Only when that skipped
@@ -341,6 +344,14 @@ It checks Pi's native extension loader first, then starts the bundled RPC CLI wi
 asserts an exact answer with an adjusted output limit. The native check reproduced the 0.7.1 load error before
 the fix and passes afterward.
 
+### 2.19 Reuse the newest ready request (0.8.1)
+
+A pending main request no longer blocks a new aside or a follow-up re-fork when an earlier usable observation
+exists. The fork uses that observation's frozen transcript, payload and recipe; main-session messages that have
+landed since its leaf remain suffix additions. C1–C3 still prove that the observed prefix is unchanged. The aside
+does not wait for those additions to be cached by the current main request. If no usable observation exists yet,
+the existing readiness wait and its cancellation behavior still apply.
+
 ## 3. Verification
 
 ### 3.1 Offline (245 tests)
@@ -363,7 +374,8 @@ interaction, in a private tmux server. Nothing touches `~/.pi` or the network.
 | Area | Tests |
 |---|---|
 | Exact fork, idle, per API | The aside's request extends the main request element by element (strip applied), every other top-level field is equal, the credential and SDK headers match, a handler's sticky field is carried, no extension hook sees the aside, and one usage entry is written with `tier=exact`. |
-| Concurrent, per API, with native effort (Anthropic `output_config`, Responses `configuration_update`) | Asked while the main reply is withheld: the aside waits for readiness, then extends the observed request with the same trailing configuration. Its usage entry follows the main reply in the session file. |
+| Concurrent, per API, with native effort (Anthropic `output_config`, Responses `configuration_update`) | With no previous ready request, an aside waits while the first main reply is withheld, then extends it with the same trailing configuration. Its usage entry follows the main reply in the session file. |
+| Reuse a previous ready request (0.8.1) | New asks and follow-up re-forks reach the capture server while the current main response remains gated, across all four API/model cases. Requests extend the frozen previous prefix, keep sticky fields and append landed main-session messages. Observer/thread tests cover an open or promoted pending request, no observation, abort and reset. |
 | Tool rounds | After a main tool round; during a running main tool (still-running placeholder); the aside's shell and file tools, extension tools, hook blocks, configured overrides, validation, cancellation, continuation requests still exact. |
 | Fallbacks | A handler that rewrites the transcript, which gives T1 with a fresh session id; no main request yet, which gives T1 with the session's system prompt. |
 | Order | A payload replacement by an extension loaded after pi-aside (the tap). Loading as an installed package. |

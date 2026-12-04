@@ -135,8 +135,11 @@ question mark is a steer, exactly as today.
   text goes on in the editor. A follow-up shows only the latest question, as its title, with one dim line
   `after: <the question before>`; the whole thread is in the reader.
   If the main session gained messages since the last request (a report, finished tool, or steer), the follow-up
-  forks again from the latest observation and quotes the earlier side exchange in its appended message. This
-  amends `design.md` §4.5, which always continues `T ++ G ++ Q ++ A1 ++ Q2`.
+  forks again from the newest already-ready observation and quotes the earlier side exchange in its appended
+  message. A pending main request does not delay this: the earlier ready request supplies the cached prefix,
+  and any messages that have landed since it are appended after that prefix. Context may be slightly older.
+  The panel shows `waiting for the main request` only when no usable observation is available yet.
+  This amends `design.md` §4.5, which always continues `T ++ G ++ Q ++ A1 ++ Q2`.
 - **Never an empty box.** Before the first words the panel shows Pi's spinner with `working` and elapsed seconds;
   while the model thinks, `thinking` with its last lines of thinking, dim. Answers render as Markdown. Models
   that take effort changes mid-conversation use low effort when the cache proof permits it (`implementation.md`
@@ -346,6 +349,14 @@ code suggests `continue`. `/aside continue` or `/aside 继续` is an ordinary fo
 When much remains, suggest moving out instead. A new follow-up waits for an active aside tool to finish.
 
 ### 3.10 Move into a separate Pi
+
+`/aside-window [name]` opens a window directly, without a model request. It moves the open, valid aside, or forks
+this session's current branch if no aside is open. A running aside is stopped first using the normal stop path;
+finished tool results and the stopped call are preserved, and a question still waiting for its first fork is
+retained. The command never waits for the main request's cache readiness. The child waits for the user's next
+prompt. Optional names allow lowercase letters, digits and single hyphens, up to 60 characters; invalid names
+show usage, and omitted names become `aside-N`. Duplicate names, tmux placement, inboxes and the non-tmux resume
+command follow the same rules below. A failure is reported and leaves the aside available for another attempt.
 
 On the user's explicit request, the aside ends its reply with a hidden `move: <name> | <hint>` line. The model chooses 2–3 lowercase
 English words in kebab case and one placeholder sentence in the conversation language. There is no extra naming

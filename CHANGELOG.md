@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.8.3
+
+- Fixed `Invalid string length` when opening an aside window from a large session. `writePromotedSession` now
+  writes JSONL entries in bounded chunks instead of joining the entire branch into one JS string, and exports
+  only the active compaction slice (from the latest compaction's `firstKeptEntryId` onward, while preserving
+  inherited model and thinking-level settings and keeping `parentSession` pointed at the original session).
+- Aside thread snapshots (`baseBranch`) also keep only the active compaction slice instead of deep-cloning
+  hundreds of megabytes of already-compacted history.
+- Fixed Pi 1.7.0 compatibility where `SettingsManager.getEnableInstallTelemetry` was removed.
+
+## 0.8.2
+
+- `/as<Tab>` now completes to `/aside` before `/aside-window`. The primary command is registered first so
+  Pi's completion keeps it ahead when both names have the same match score. `/aside-w<Tab>` still selects
+  `/aside-window`.
+
+## 0.8.1
+
+- New asides and follow-up re-forks immediately use the newest already-ready main request, including the previous
+  request while the current one is waiting for its first response. Its cached prefix stays unchanged; newer
+  messages are appended after it without waiting for the main request to cache them. Context may be slightly
+  older. The readiness wait remains only when no usable request is available yet.
+
+## 0.8.0
+
+- Added `/aside-window [name]` to open the visible aside directly in its own Pi window, or fork the current main
+  session when there is no open aside. No model request is needed. Active aside work stops with completed tool
+  results preserved; even a question waiting for the main request can move immediately. The child waits for the
+  user's next prompt. Outside tmux, the command copies or shows a resume command.
+- Questions are retained even when a first request or follow-up is still waiting for the main request. Opening a
+  window also stops an invalidated aside before its panel is dropped, so tools cannot continue without a panel.
+- Documented why `waiting for the main request` appears: fresh forks wait for the latest main request to start
+  streaming so they can reuse its prompt cache; this wait currently has no timeout.
+
 ## 0.7.2
 
 - Fixed an extension-load failure introduced in 0.7.1: `Cannot find module

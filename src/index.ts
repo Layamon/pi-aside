@@ -31,7 +31,7 @@ import { installFinalPayloadTap } from "./tap.ts";
 import { currentSettings } from "./transport.ts";
 import { UsageQueue } from "./usage.ts";
 import { existsSync } from "node:fs";
-import { backlogNote, collectBacklog, Inbox, type InboxDelivery, inboxOnline, inboxPath, inboxSession, legacyInboxPaths, postInbox, promotionOptions, sentTime, shellQuote, tmuxCommand, uniqueName, writePromotedSession } from "./promotion.ts";
+import { activeBranchForPromotion, backlogNote, collectBacklog, Inbox, type InboxDelivery, inboxOnline, inboxPath, inboxSession, legacyInboxPaths, postInbox, promotionOptions, sentTime, shellQuote, tmuxCommand, uniqueName, writePromotedSession } from "./promotion.ts";
 
 // biome-ignore lint: Pi's event and UI types are used structurally where they are not exported.
 type Any = any;
@@ -106,6 +106,7 @@ export default function piAside(pi: ExtensionAPI): void {
 	let childHint = process.env.PI_ASIDE_PARENT ? process.env.PI_ASIDE_HINT : undefined;
 	let inboxes: Inbox[] = [];
 	let promoted = 0;
+	let windowController: AbortController | undefined;
 	const relays = new Map<string, Relay>();
 	let rebuiltInARow = 0;
 	let rebuiltNoticeShown = false;
@@ -205,6 +206,7 @@ export default function piAside(pi: ExtensionAPI): void {
 	// ---------------------------------------------------------------- sessions
 
 	function resetSession(ctx: ExtensionContext | undefined): void {
+		windowController?.abort();
 		closeInboxes(); relays.clear();
 		askSeq++;
 		escAt = 0;
@@ -222,6 +224,7 @@ export default function piAside(pi: ExtensionAPI): void {
 	}
 
 	function beforeLeaving(): void {
+		windowController?.abort();
 		askSeq++;
 		const dropped = usage.flushOrDrop();
 		thread?.abort();
@@ -269,6 +272,7 @@ export default function piAside(pi: ExtensionAPI): void {
 		observer.compacted(event.reason === "overflow");
 	});
 	pi.on("session_tree", (_event, ctx) => {
+		windowController?.abort();
 		askSeq++;
 		thread?.abort();
 		forgetRetractable();
@@ -472,7 +476,7 @@ export default function piAside(pi: ExtensionAPI): void {
 		inboxes = [];
 	}
 
-	async function moveOut(current: AsideThread, args: { name?: string; hint?: string }, signal: AbortSignal): Promise<void> {
+	async function openWindow(snapshot: { branch: Any[]; history: Any[]; unfinished: boolean }, args: { name?: string; hint?: string }, signal: AbortSignal): Promise<string | undefined> {
 		signal.throwIfAborted();
 		const ctx = ctxRef!;
 		const options = promotionOptions(args, ++promoted);
@@ -482,32 +486,44 @@ export default function piAside(pi: ExtensionAPI): void {
 		if (tmux) {
 			const here = await pi.exec("tmux", ["display-message", "-p", "-t", process.env.TMUX_PANE!, "#{window_id}"]);
 			if (here.code !== 0) throw new Error(here.stderr.trim() || "Could not find the tmux window");
+			signal.throwIfAborted();
 			window = here.stdout.trim();
 			const windows = await pi.exec("tmux", ["list-windows", "-t", window, "-F", "#{window_name}"]);
 			if (windows.code !== 0) throw new Error(windows.stderr.trim() || "Could not list tmux windows");
 			signal.throwIfAborted();
 			options.name = uniqueName(options.name, windows.stdout.trim().split("\n"));
 		}
-		const file = writePromotedSession({ cwd: ctx.cwd, branch: current.baseBranch, history: current.history, name: options.name, sessionDir: ctx.sessionManager.getSessionDir(), parentFile: ctx.sessionManager.getSessionFile(), relay: tmux });
+		const file = writePromotedSession({ cwd: ctx.cwd, branch: snapshot.branch, history: snapshot.history, name: options.name, sessionDir: ctx.sessionManager.getSessionDir(), parentFile: ctx.sessionManager.getSessionFile(), relay: tmux });
 		if (!tmux) {
-			current.retired = true;
 			const command = `pi --session ${shellQuote(file)}`;
-			try { await copyToClipboard(command); current.current!.raw = `Copied: ${command} — paste it in any terminal.`; }
-			catch { current.current!.raw = `${command} — paste it in any terminal.`; }
-			return;
+			try { await copyToClipboard(command); return `Copied: ${command} — paste it in any terminal.`; }
+			catch { return `${command} — paste it in any terminal.`; }
 		}
 		signal.throwIfAborted();
-		const result = await pi.exec("tmux", tmuxCommand({ window, cwd: ctx.cwd, file, ...options, inbox: ensureInbox(), continue: current.unfinished }));
+		const result = await pi.exec("tmux", tmuxCommand({ window, cwd: ctx.cwd, file, ...options, inbox: ensureInbox(), continue: snapshot.unfinished }));
 		signal.throwIfAborted();
 		if (result.code !== 0) throw new Error(result.stderr.trim() || "Could not open tmux window");
 		const [target, index] = result.stdout.trim().split("\t");
 		pi.appendEntry("aside-window", { name: options.name, index, target });
+		return undefined;
+	}
+
+	function clearMovedThread(): void {
 		askSeq++;
 		suggestion = undefined;
 		forgetRetractable();
 		thread = undefined;
 		panel = { turns: [], hidden: true };
 		showPanel(false); refreshBelow();
+	}
+
+	async function moveOut(current: AsideThread, args: { name?: string; hint?: string }, signal: AbortSignal): Promise<void> {
+		const command = await openWindow({ branch: current.baseBranch, history: current.history, unfinished: current.unfinished }, args, signal);
+		signal.throwIfAborted();
+		if (command) {
+			current.retired = true;
+			current.current!.raw = command;
+		} else clearMovedThread();
 	}
 
 	/** Send the user's original text with Pi's meaning: a steer while running, a prompt otherwise. */
@@ -656,6 +672,7 @@ export default function piAside(pi: ExtensionAPI): void {
 
 	// ---------------------------------------------------------------- /aside
 
+	// Pi preserves registration order when command completion scores tie; keep /aside first.
 	pi.registerCommand("aside", {
 		description: "Ask or do an independent task on the side; with no text, reread the latest aside",
 		handler: async (args, ctx) => {
@@ -679,6 +696,52 @@ export default function piAside(pi: ExtensionAPI): void {
 				return;
 			}
 			await openReader(ctx);
+		},
+	});
+
+	pi.registerCommand("aside-window", {
+		description: "Open the visible aside, or a fork of this session, in a Pi window; optional name",
+		handler: async (args, ctx) => {
+			ctxRef = ctx;
+			if (ctx.mode !== "tui" && ctx.mode !== "rpc") {
+				ctx.ui.notify("pi-aside needs the interactive or RPC mode", "error");
+				return;
+			}
+			const name = (args ?? "").trim();
+			if (name && (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 60)) {
+				ctx.ui.notify("Usage: /aside-window [name] — use lowercase letters, digits and single hyphens (up to 60 characters).", "error");
+				return;
+			}
+			if (windowController) {
+				ctx.ui.notify("aside: a window is already being opened", "info");
+				return;
+			}
+			const controller = new AbortController();
+			windowController = controller;
+			const { signal } = controller;
+			const seq = ++askSeq;
+			const existing = thread;
+			try {
+				// Also stop invalidated threads: none may keep running after its panel is dropped.
+				if (existing?.busy) {
+					existing.abort();
+					await existing.waitForIdle();
+				}
+				signal.throwIfAborted();
+				if (seq !== askSeq) return;
+				const current = continues() ? thread : undefined;
+				const history = current ? structuredClone(current.history) : [];
+				const branch = structuredClone(current?.fork ? current.baseBranch : activeBranchForPromotion(ctx.sessionManager.getBranch()));
+				const command = await openWindow({ branch, history, unfinished: false }, { name: name || undefined }, signal);
+				signal.throwIfAborted();
+				if (command) ctx.ui.notify(command, "info");
+				if (seq === askSeq) clearMovedThread();
+			} catch (error) {
+				if (!signal.aborted) ctx.ui.notify(`aside: could not open window: ${error instanceof Error ? error.message : String(error)}`, "error");
+			} finally {
+				if (windowController === controller) windowController = undefined;
+				renderNow(); refreshBelow();
+			}
 		},
 	});
 

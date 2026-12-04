@@ -21,7 +21,7 @@ import {
 	T0_APIS,
 } from "./payload.ts";
 import { OWN_REQUEST } from "./tap.ts";
-import { envSnapshot, envUnchanged, mergeAttributionHeaders, requestOptions } from "./transport.ts";
+import { clientIdentity, envSnapshot, envUnchanged, mergeAttributionHeaders, requestOptions } from "./transport.ts";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
 
 // biome-ignore lint: Pi's model, registry and stream types are used structurally.
@@ -203,6 +203,7 @@ function baseOptions(
 		timeoutMs: opts.timeoutMs,
 		websocketConnectTimeoutMs: opts.websocketConnectTimeoutMs,
 		maxRetries: opts.maxRetries,
+		identity: clientIdentity(),
 		transformHeaders: (headers: Record<string, unknown>) =>
 			mergeAttributionHeaders(model, settings, fork.recipe.sessionId, headers) ?? {},
 		signal,

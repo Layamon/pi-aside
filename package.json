@@ -1,6 +1,6 @@
 {
   "name": "pi-aside",
-  "version": "0.7.2",
+  "version": "0.8.3",
   "description": "Pi extension: ask questions and run independent tasks alongside a session, at the cache-read price.",
   "type": "module",
   "license": "MIT",

@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { type AssistantMessage, isContextOverflow, isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai";
 import { type Fork, type ForkEnv, gainedSince, makeFork, type SendResult, send, type Tier } from "./fork.ts";
 import type { Observer } from "./observe.ts";
+import { activeBranchForPromotion } from "./promotion.ts";
 import { hasRouteLine, parseReply, type ParsedReply } from "./reply.ts";
 import type { ToolExecutor, ToolUsage } from "./tools.ts";
 import type { UsageQueue } from "./usage.ts";
@@ -284,9 +285,15 @@ export class AsideThread {
 		this.stoppedNote = undefined;
 		const turn: TurnView = { question, raw: "", done: false, steps: [], startedAt: Date.now(), cost: 0, read: 0, written: 0 };
 		this.turns.push(turn);
+		// Keep the question even when the user moves out before the main request is ready to fork.
+		this.history.push({ role: "user", content: question, timestamp: turn.startedAt });
 		const controller = new AbortController();
 		this.controller = controller;
 		const signal = controller.signal;
+		const checkActive = () => {
+			signal.throwIfAborted();
+			if (!this.valid(this.host.observer, this.host.sessionId())) throw new DOMException("session changed", "AbortError");
+		};
 		const update = () => {
 			if (this.controller === controller || turn.done) this.host.onUpdate();
 		};
@@ -304,20 +311,24 @@ export class AsideThread {
 			}
 		};
 		try {
+			checkActive();
 			let prefix = "";
 			if (this.mainMoved()) {
 				if (this.fork) prefix = this.quotedExchange();
-				turn.activity = "waiting for the main request";
-				turn.activitySince = Date.now();
-				update();
-				await this.host.observer.settle(signal);
-				if (signal.aborted) throw new DOMException("aborted", "AbortError");
-				const observation = this.host.observer.choose();
+				let observation = this.host.observer.choose();
+				if (!observation && this.host.observer.latest?.pending) {
+					turn.activity = "waiting for the main request";
+					turn.activitySince = Date.now();
+					update();
+					await this.host.observer.settle(signal);
+					checkActive();
+					observation = this.host.observer.choose();
+				}
 				const why = observation ? undefined : this.host.observer.whyNone();
 				turn.activity = undefined;
 				const fork = await makeFork(this.host.env, observation, why);
-				signal.throwIfAborted();
-				if (!this.fork) this.baseBranch = structuredClone(this.host.env.sessionManager.getBranch());
+				checkActive();
+				if (!this.fork) this.baseBranch = structuredClone(activeBranchForPromotion(this.host.env.sessionManager.getBranch()));
 				this.fork = fork;
 				this.exchange = [];
 				this.observationSeq = observation?.seq;
@@ -336,7 +347,6 @@ export class AsideThread {
 			// The aside declares no tools of its own: added declarations would change the request's tool list on providers
 			// without inline tool additions, and the main session's cache would not apply. Actions are reply lines.
 			added = [q];
-			this.history.push({ role: "user", content: question, timestamp: Date.now() });
 			let summary = false;
 			let textBefore = "";
 			for (let round = 0; ; round++) {
@@ -346,7 +356,7 @@ export class AsideThread {
 				const routeBefore: boolean = routeReported;
 				// Retry only this model request: completed tool calls and their results stay in `added`.
 				for (let attempt = 0; ; attempt++) {
-					signal.throwIfAborted();
+					checkActive();
 					result = await send(this.host.env, fork, [...this.exchange, ...added!], signal, (event: Any) => {
 						if (!signal.aborted && event?.partial) {
 							turn.raw = textBefore + textOf(event.partial);

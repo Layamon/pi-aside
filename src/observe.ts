@@ -316,9 +316,10 @@ export class Observer {
 		}
 	}
 
-	/** Wait until the latest observation is no longer pending, or the signal aborts. */
+	/** Wait only while no usable fork exists and readiness can still change; stop on abort or session reset. */
 	async settle(signal?: AbortSignal): Promise<void> {
-		while (this.latest?.pending) {
+		const epoch = this.epoch;
+		while (this.epoch === epoch && !this.choose() && this.latest?.pending) {
 			if (signal?.aborted) return;
 			const l = this.latest;
 			await new Promise<void>((resolve) => {

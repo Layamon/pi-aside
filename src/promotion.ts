@@ -1,6 +1,6 @@
 // Session promotion and the small file inbox shared with independent Pi windows.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync, writeSync, type FSWatcher } from "node:fs";
 import { basename, join } from "node:path";
 import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import { withPlaceholders } from "./fork.ts";
@@ -11,7 +11,7 @@ type Any = any;
 
 export function promotionOptions(args: { name?: unknown; hint?: unknown }, number: number): { name: string; hint: string } {
 	return {
-		name: typeof args.name === "string" && /^[a-z]+(?:-[a-z]+){1,2}$/.test(args.name) && args.name.length <= 60 ? args.name : `aside-${number}`,
+		name: typeof args.name === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(args.name) && args.name.length <= 60 ? args.name : `aside-${number}`,
 		hint: typeof args.hint === "string" ? sanitizeSuggestion(args.hint) ?? "tell the agent when you're done" : "tell the agent when you're done",
 	};
 }
@@ -29,13 +29,131 @@ export function tmuxCommand(options: { window: string; cwd: string; file: string
 	return ["new-window", "-a", "-t", options.window, "-n", `aside:${options.name}`, "-c", options.cwd, "-P", "-F", "#{window_id}\t#{window_index}", command];
 }
 
-/** Preserve the exact fork branch (including compactions/edits), then append ordinary aside messages. */
+const WRITE_CHUNK_CHARS = 1024 * 1024;
+
+function freshId(used: Set<string>): string {
+	for (let i = 0; i < 100; i++) {
+		const id = randomUUID().slice(0, 8);
+		if (!used.has(id)) {
+			used.add(id);
+			return id;
+		}
+	}
+	const id = randomUUID();
+	used.add(id);
+	return id;
+}
+
+/**
+ * Keep only the active compaction slice of a branch, while preserving model and thinking-level settings inherited from
+ * before the cut. Avoids cloning and rewriting hundreds of megabytes of already-compacted history when promoting.
+ */
+export function activeBranchForPromotion(branch: readonly Any[]): Any[] {
+	let compactionIdx = -1;
+	for (let i = branch.length - 1; i >= 0; i--) {
+		if (branch[i]?.type === "compaction") {
+			compactionIdx = i;
+			break;
+		}
+	}
+	if (compactionIdx < 0) return branch.slice();
+
+	const compaction = branch[compactionIdx];
+	let startIdx = compactionIdx;
+	if (typeof compaction.firstKeptEntryId === "string") {
+		for (let i = 0; i < compactionIdx; i++) {
+			if (branch[i]?.id === compaction.firstKeptEntryId) {
+				startIdx = i;
+				break;
+			}
+		}
+	}
+	if (startIdx === 0) return branch.slice();
+
+	let hasThinking = false;
+	let thinkingLevel: unknown;
+	let thinkingTimestamp: string | undefined;
+	let hasModel = false;
+	let model: { provider: unknown; modelId: unknown } | undefined;
+	let modelTimestamp: string | undefined;
+	for (let i = 0; i < startIdx; i++) {
+		const entry = branch[i];
+		if (entry?.type === "thinking_level_change") {
+			hasThinking = true;
+			thinkingLevel = entry.thinkingLevel;
+			thinkingTimestamp = entry.timestamp;
+		} else if (entry?.type === "model_change") {
+			hasModel = true;
+			model = { provider: entry.provider, modelId: entry.modelId };
+			modelTimestamp = entry.timestamp;
+		} else if (entry?.type === "message" && entry.message?.role === "assistant") {
+			hasModel = true;
+			model = { provider: entry.message.provider, modelId: entry.message.model };
+			modelTimestamp = entry.timestamp;
+		}
+	}
+
+	const tail = branch.slice(startIdx);
+	const used = new Set<string>();
+	for (const entry of tail) if (typeof entry?.id === "string") used.add(entry.id);
+	const fallbackTimestamp = typeof tail[0]?.timestamp === "string" ? tail[0].timestamp : new Date().toISOString();
+
+	const prefix: Any[] = [];
+	let parentId: string | null = null;
+	if (hasModel && model) {
+		const id = freshId(used);
+		prefix.push({ type: "model_change", id, parentId, timestamp: modelTimestamp ?? fallbackTimestamp, provider: model.provider, modelId: model.modelId });
+		parentId = id;
+	}
+	if (hasThinking) {
+		const id = freshId(used);
+		prefix.push({ type: "thinking_level_change", id, parentId, timestamp: thinkingTimestamp ?? fallbackTimestamp, thinkingLevel });
+		parentId = id;
+	}
+
+	return [...prefix, { ...tail[0], parentId }, ...tail.slice(1)];
+}
+
+function writeAll(fd: number, text: string, writer: typeof writeSync = writeSync): void {
+	const buf = Buffer.from(text, "utf8");
+	for (let offset = 0; offset < buf.length;) {
+		const written = writer(fd, buf, offset, buf.length - offset);
+		if (written <= 0) throw new Error("Short write while exporting promoted session");
+		offset += written;
+	}
+}
+
+/** Write JSONL entries in bounded chunks so large multi-entry branches never exceed V8's string limit by joining the whole file. */
+export function writeJsonlEntries(file: string, entries: readonly Any[], writer: typeof writeSync = writeSync): void {
+	const fd = openSync(file, "w", 0o600);
+	let chunk = "";
+	try {
+		for (const entry of entries) {
+			const line = `${JSON.stringify(entry)}\n`;
+			if (chunk.length > 0 && chunk.length + line.length > WRITE_CHUNK_CHARS) {
+				writeAll(fd, chunk, writer);
+				chunk = "";
+			}
+			if (line.length > WRITE_CHUNK_CHARS) writeAll(fd, line, writer);
+			else chunk += line;
+		}
+		if (chunk.length > 0) writeAll(fd, chunk, writer);
+	} catch (error) {
+		try { closeSync(fd); } catch { /* ignore */ }
+		try { unlinkSync(file); } catch { /* ignore */ }
+		throw error;
+	}
+	closeSync(fd);
+}
+
+/** Preserve the active fork branch (latest compaction slice, context edits and settings), then append ordinary aside messages. */
 export function writePromotedSession(options: { cwd: string; branch: Any[]; history: Any[]; name: string; sessionDir?: string; parentFile?: string; relay?: boolean }): string {
 	const session = SessionManager.create(options.cwd, options.sessionDir, { parentSession: options.parentFile });
 	const file = session.getSessionFile()!;
 	mkdirSync(session.getSessionDir(), { recursive: true });
 	const header = session.getHeader()!;
-	writeFileSync(file, [header, ...options.branch].map(entry => JSON.stringify(entry)).join("\n") + "\n", { mode: 0o600 });
+	const branch = activeBranchForPromotion(options.branch);
+	writeJsonlEntries(file, [header, ...branch]);
 	const child = SessionManager.open(file);
 	const context = child.buildSessionContext().messages;
 	for (const placeholder of withPlaceholders(context).slice(context.length)) child.appendMessage(placeholder as Any);

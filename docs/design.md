@@ -451,11 +451,16 @@ stateless HTTP/SSE transport.
 
 | State of the latest L | Action |
 |---|---|
-| Open, not promoted | Wait for promotion, then for readiness |
-| Promoted, not ready | Wait for readiness |
+| Open, not promoted | Use the previous ready observation immediately; wait for promotion and readiness only when none is usable |
+| Promoted, not ready | Use the previous ready observation immediately; wait for readiness only when none is usable |
 | Ready | Send now. G holds what has landed, with "still running" results where needed |
 | Ambiguous, failed or aborted | Use the previous observation if it is ready and the branch still extends it; otherwise T1 |
 | API without S, or no observation in this process | T1 at once |
+
+A previous ready observation supplies P and its frozen recipe even while a newer main request is pending. G
+contains only messages that have already landed on the branch, appended after P's prefix; the aside does not wait
+for the current request to cache those additions. Slightly older context is acceptable. C1–C3 still check that the
+sent payload preserves the observed prefix. Follow-up re-forks use the same selection rule.
 
 Any wait also ends on the main assistant's `message_end` with an error or abort, on `agent_end`, on a session switch
 and on shutdown. The decision is then made from the table again.

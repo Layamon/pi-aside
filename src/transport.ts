@@ -2,7 +2,7 @@
 // and the attribution headers the main session's next request would get, synthesized from the current settings,
 // never copied from the observation; plus the currency check.
 
-import { SettingsManager } from "@earendil-works/pi-coding-agent";
+import { SettingsManager, VERSION } from "@earendil-works/pi-coding-agent";
 
 type AnyModel = { provider: string; id: string; api: string; baseUrl: string; [key: string]: unknown };
 
@@ -24,9 +24,23 @@ function isTruthyEnvFlag(value: string): boolean {
 	return value === "1" || value.toLowerCase() === "true" || value.toLowerCase() === "yes";
 }
 
-/** Replica of Pi's `isInstallTelemetryEnabled` (telemetry.js, Pi 1.1.0–1.3.0). */
+/**
+ * Pi 1.7+ client identity (client-identity.js), passed via request options so providers emit Pi's User-Agent and
+ * attribution headers (OpenRouter, NVIDIA NIM, OpenCode) without relying on legacy SettingsManager telemetry flags.
+ */
+export function clientIdentity() {
+	return {
+		userAgent: "detailed" as const,
+		version: VERSION,
+		attribution: { name: "pi", url: "https://pi.dev", categories: ["cli-agent"] },
+	};
+}
+
+/** Replica of Pi's `isInstallTelemetryEnabled` (telemetry.js, Pi 1.1.0–1.6.x; removed in Pi 1.7.0). */
 export function telemetryEnabled(settings: SettingsManager, env: string | undefined = process.env.PI_TELEMETRY): boolean {
-	return env !== undefined ? isTruthyEnvFlag(env) : settings.getEnableInstallTelemetry();
+	const getter = (settings as { getEnableInstallTelemetry?: () => boolean }).getEnableInstallTelemetry;
+	if (typeof getter !== "function") return false;
+	return env !== undefined ? isTruthyEnvFlag(env) : getter.call(settings);
 }
 
 /** Replica of Pi's `mergeProviderAttributionHeaders` (provider-attribution.js, Pi 1.1.0–1.3.0): D ⊕ X. */

@@ -54,6 +54,7 @@ or from a checkout: `pi install /path/to/pi-aside`.
 | ↑ then Enter after a `?` message went to the side | Sends it to the agent instead, as you wrote it, as if pi-aside had not taken it; the aside stops and keeps what it said. While the aside answers, an empty editor shows `↑↵ sends it to the agent instead`. Works until another aside starts or two minutes after the answer. Typing the same question again still asks on the side. |
 | Tap or click ↪ beside ✕ | The same, in fullscreen. |
 | “Send that to the agent as it is” in the aside | Sends your previous message unchanged, as your own message. |
+| `/aside-window [name]` | Directly opens the visible aside in a separate Pi window, without asking the model. With no open aside, forks the current main session. An active aside is stopped first, retaining completed work; the child waits for your next prompt. Names accept lowercase letters, digits and single hyphens, up to 60 characters; omitted names become `aside-N`. Outside tmux, copies or shows the resume command. |
 | “Move this to its own window” in the aside | Opens a named Pi window beside the current tmux window, with the conversation and tools preserved. Outside tmux, copies or shows the resume command. |
 | Esc while the aside works | Stops it at once; the main agent keeps going. The panel stays with what the aside did and where it stopped: finished steps, the text so far, and `■ $ bun run build · stopped · 41s`. A follow-up (`?` while the agent runs, `/aside` otherwise) continues after it, and still reads its cache. The panel's bottom edge says what Esc does now (`esc stop`, `esc close`), and so does Pi's working line (`Working · esc stops the aside first`). |
 | Esc once it has stopped or answered | Closes the panel. Then Esc is Pi's again and stops the agent. An Esc within 500 ms of the one before does nothing, so a double press never goes further than one step. |
@@ -102,7 +103,14 @@ pi-aside observes the request the main session actually sent (P) and the transcr
 that request with the same recipe, appends what the session gained since then and the question, checks that the
 result extends P byte for byte (checks C1–C3), and sends it through Pi's model registry with the main session's
 credentials. Any check that fails falls back to a rebuilt request, labelled `rebuilt`, which still works but does not
-read the cache. A compaction keeps the observed request while its cache is warm (5 minutes, or 1 hour with a
+read the cache. An aside immediately uses the newest request that is already ready, even while the current main
+request is queued, retrying or waiting for its first response. It keeps that request's cached prefix unchanged and
+appends any main-session messages that have landed since then as a suffix; it does not wait for the newer request
+to cache them. This can use slightly older context. `waiting for the main request` appears only when no usable
+request is available yet, such as before the first response in a session. `/aside-window` creates or moves a
+window without this cache-readiness wait.
+
+A compaction keeps the observed request while its cache is warm (5 minutes, or 1 hour with a
 1-hour cache marker): an aside right after pi-zip or `/compact` still reads it. The reader's detail line shows
 the first request's cache counts, then the totals when tool rounds made more requests.
 
